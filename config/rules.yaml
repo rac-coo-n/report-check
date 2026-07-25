@@ -1,0 +1,119 @@
+version: "1.0"
+
+columns:
+  findings: ["检查所见", "超声所见"]
+  diagnosis: ["诊断印象", "提示", "超声提示"]
+  patient_name: ["姓名", "患者姓名"]
+  patient_id: ["HIS患者ID", "患者ID", "病历号"]
+  gender: ["性别"]
+  writer: ["录入员"]
+  doctor: ["检查医生"]
+  supervisor: ["指导医生", "审核医生"]
+
+rules:
+  M001: {enabled: true, level: ERROR}
+  M002: {enabled: true, level: ERROR}
+  M003: {enabled: true, level: ERROR}
+  M004: {enabled: true, level: WARNING}
+  M005: {enabled: false, level: WARNING}
+  M006: {enabled: false, level: WARNING}
+  F001: {enabled: true, level: WARNING, exemptions: []}
+  F002: {enabled: true, level: ERROR}
+  F003: {enabled: true, level: ERROR}
+  F004: {enabled: true, level: ERROR}
+  F005:
+    enabled: true
+    level: ERROR
+    abbreviations: [CDFI, RI, PI, PSV, EDV, S/D]
+    # 只放在超声报告正文中必然异常的词；医院可按本地模板增删。
+    suspicious_words: ["出门", "今天天气", "我要回家", "随便写写", "测试一下", "哈哈哈"]
+  F006:
+    # 默认不强制诊断/提示包含“声像”；仅在个人书写规范需要时开启。
+    enabled: false
+    level: WARNING
+    required_word: "声像"
+    exemptions: ["建议复查", "建议随诊", "检查受限", "显示不清", "观察受限"]
+  F008:
+    enabled: true
+    level: ERROR
+    keywords: ["请填写", "请录入", "未填写", "待补充", "XXX"]
+  F009: {enabled: true, level: ERROR}
+  F010: {enabled: true, level: ERROR}
+  T001: {enabled: true, level: REVIEW}
+  T002: {enabled: true, level: REVIEW}
+  T003: {enabled: true, level: REVIEW}
+  T004: {enabled: true, level: REVIEW}
+  L001: {enabled: true, level: REVIEW}
+  L002: {enabled: true, level: REVIEW}
+  L003: {enabled: true, level: REVIEW}
+  L004: {enabled: true, level: REVIEW}
+  L005: {enabled: true, level: REVIEW}
+  S001:
+    enabled: true
+    level: ERROR
+    # 超过 0.8cm 时必须在诊断中说明扩张/增宽；已正确说明时不再报通用阈值问题。
+    max_cm: 0.8
+    aliases: ["肝外胆管内径", "胆总管内径"]
+    diagnosis_terms: ["扩张", "增宽"]
+  S002: {enabled: true, level: ERROR}
+  S003: {enabled: false, level: WARNING}
+  S004: {enabled: false, level: WARNING}
+  S005: {enabled: true, level: ERROR}
+  S006: {enabled: true, level: ERROR}
+  S007:
+    enabled: true
+    level: ERROR
+    max_cm: 12.0
+    aliases: ["脾脏长径", "脾长径", "脾长", "长径"]
+    diagnosis_terms: ["脾大", "脾增大", "脾脏增大", "脾肿大", "脾脏肿大", "脾偏大", "脾脏偏大", "脾稍大", "脾脏稍大", "脾体积增大", "脾脏体积增大"]
+  S008:
+    enabled: true
+    level: ERROR
+    diagnosis_terms: ["脂肪肝"]
+  S009: {enabled: true, level: ERROR}
+  S010: {enabled: true, level: ERROR}
+  S011: {enabled: true, level: ERROR}
+  S012:
+    enabled: true
+    level: ERROR
+    organ_terms: ["乳腺", "乳房", "左侧乳腺", "右侧乳腺", "双侧乳腺", "两侧乳腺", "左乳腺", "右乳腺", "双乳腺", "两乳腺", "左侧乳房", "右侧乳房", "双侧乳房", "两侧乳房", "左乳房", "右乳房", "双乳房", "两乳房", "左乳", "右乳", "双乳", "两乳"]
+    exemption_prefixes: ["建议", "请", "必要时", "结合", "随访", "复查"]
+  S013: {enabled: true, level: ERROR}
+  S014: {enabled: true, level: ERROR}
+  S015: {enabled: true, level: ERROR}
+  S016: {enabled: true, level: ERROR}
+  S017: {enabled: true, level: ERROR}
+  S018: {enabled: true, level: ERROR}
+  S019: {enabled: true, level: ERROR}
+  S020:
+    enabled: true
+    level: ERROR
+    # 仅在所见取得可评价结果时要求诊断结论；整器官显示不清或已经切除时豁免。
+    # 男性追加前列腺；女性追加子宫、卵巢；性别未知时不启用性别特异器官。
+    required_organs: ["肝", "胆囊", "脾", "胰", "肾", "膀胱", "前列腺", "子宫", "卵巢", "乳腺", "甲状腺"]
+  S021: {enabled: true, level: ERROR}
+  S022: {enabled: true, level: ERROR}
+  S023: {enabled: true, level: ERROR}
+  S024: {enabled: true, level: ERROR}
+
+gender_organs:
+  male_forbidden: ["子宫", "卵巢", "附件", "宫颈", "阴道"]
+  female_forbidden: ["前列腺", "精囊腺", "睾丸", "附睾"]
+  exemptions: ["男性乳腺"]
+
+organs: ["肝", "胆囊", "肝外胆管", "胆总管", "脾", "胰", "肾", "膀胱", "子宫", "宫颈", "卵巢", "附件", "前列腺", "乳腺", "甲状腺", "颈内动脉", "颈外动脉", "颈总动脉", "椎动脉"]
+
+thresholds:
+  - {field: "脾脏厚度", aliases: ["脾厚", "脾脏厚度"], enabled: true, max: 4.5, unit: cm, level: REVIEW}
+  - {field: "脾脏长径", aliases: ["脾长", "脾脏长径"], enabled: true, min: 6.0, unit: cm, level: REVIEW}
+  - {field: "甲状腺峡部厚度", aliases: ["峡部厚", "甲状腺峡部厚度"], enabled: true, min: 0.1, max: 0.5, unit: cm, level: REVIEW}
+  - {field: "胰腺头部厚度", aliases: ["胰头厚", "胰腺头部厚度"], enabled: true, max: 2.5, unit: cm, level: REVIEW}
+  - {field: "胰腺体部厚度", aliases: ["胰体厚", "胰腺体部厚度"], enabled: true, max: 2.5, unit: cm, level: REVIEW}
+  - {field: "胰腺尾部厚度", aliases: ["胰尾厚", "胰腺尾部厚度"], enabled: true, max: 2.5, unit: cm, level: REVIEW}
+  - {field: "颈内动脉内径", aliases: ["颈内动脉内径"], enabled: true, min: 4, max: 9, unit: mm, level: REVIEW}
+  - {field: "颈外动脉内径", aliases: ["颈外动脉内径"], enabled: true, min: 4, max: 9, unit: mm, level: REVIEW}
+  - {field: "颈总动脉内径", aliases: ["颈总动脉内径"], enabled: true, min: 4, max: 9, unit: mm, level: REVIEW}
+  - {field: "椎动脉内径", aliases: ["椎动脉内径"], enabled: true, min: 2, max: 5, unit: mm, level: REVIEW}
+  - {field: "门静脉内径", aliases: ["门静脉内径"], enabled: true, min: 0.8, max: 1.4, unit: cm, level: REVIEW}
+  # 高值是否遗漏诊断由 S001 按 >0.8cm 判断；这里仅保留低值参考提醒，避免正确诊断后仍报 T003。
+  - {field: "肝外胆管内径", aliases: ["肝外胆管内径", "胆总管内径"], enabled: true, min: 0.3, unit: cm, level: REVIEW}
