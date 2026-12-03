@@ -2,11 +2,13 @@ import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import pytest
 from openpyxl import Workbook, load_workbook
 
+from report_qc.batch_runner import BatchRunner
 from report_qc.config import load_config
-from report_qc.excel_io import ExcelInputError, export_results, read_reports
-from report_qc.models import AIStatus, Report, ReportResult
+from report_qc.excel_io import ExcelInputError, export_results, list_sheets, read_reports
+from report_qc.models import AIStatus, Report, ReportResult, Status
 from report_qc.rule_engine import RuleEngine
 
 
@@ -66,9 +68,86 @@ def test_excel_round_trip_keeps_patient_id_and_multiple_issues(tmp_path):
         assert exported.sheetnames == ["问题明细", "报告汇总"]
         assert exported["报告汇总"]["B2"].value == 2
         assert exported["报告汇总"]["C2"].value == "00123"
+        assert exported["报告汇总"]["O1"].value == "原始诊断"
+        assert exported["报告汇总"].max_column == 15
         assert exported["问题明细"].max_row == len(result.issues) + 1
     finally:
         exported.close()
+
+
+def test_department_report_with_merged_headers_runs_locally_and_preserves_source_fields(tmp_path):
+    source = tmp_path / "department_report.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "检查记录"
+    sheet.append(["科室工作日报"])
+    sheet.merge_cells("A1:I1")
+    sheet.append(["行号", "性别", "项目", "任务ID", "录入员", "检查医师", "审核医师", "科室小结", "描述"])
+    for column in range(1, 10):
+        sheet.merge_cells(start_row=2, start_column=column, end_row=3, end_column=column)
+    sheet.append([])
+    sheet.append([
+        "00057", "女", "乳腺彩超", "00123", "录入甲", "检查甲", "审核甲",
+        "双侧乳腺未见异常（BI-RADS I类）", "双侧乳腺形态正常",
+    ])
+    sheet.append([
+        "00240", "女", "甲状腺彩超", "00123", "录入乙", "检查乙", None,
+        "甲状腺未见异常", "甲状腺形态正常",
+    ])
+    book.save(source)
+
+    config = load_config(CONFIG)
+    reports = read_reports(source, config, ["检查记录"])
+    assert [report.report_id for report in reports] == ["检查记录!4", "检查记录!5"]
+    assert reports[0] == Report(
+        sheet_name="检查记录", excel_row=4, report_id="检查记录!4", gender="女",
+        findings="双侧乳腺形态正常", diagnosis="双侧乳腺未见异常（BI-RADS I类）",
+        writer_name="录入甲", doctor_name="检查甲", supervisor_name="审核甲",
+        task_id="00123", exam_item="乳腺彩超", department_summary=True, source_row_number="00057",
+    )
+
+    results, errors, stopped = BatchRunner(RuleEngine(config)).run(reports)
+    assert not stopped and not errors
+    assert [result.status for result in results] == [Status.PASS, Status.FAIL]
+    assert [issue.rule_id for issue in results[1].issues] == ["M001"]
+
+    output = export_results(tmp_path / "department_qc.xlsx", results)
+    exported = load_workbook(output, read_only=True)
+    try:
+        summary_headers, first, second = exported["报告汇总"].values
+        detail_headers, issue = exported["问题明细"].values
+        assert summary_headers[-3:] == detail_headers[-3:] == ("任务ID", "项目", "表内行号")
+        assert first[-3:] == ("00123", "乳腺彩超", "00057")
+        assert second[-3:] == issue[-3:] == ("00123", "甲状腺彩超", "00240")
+        assert first[:4] == ("检查记录", 4, None, None)
+        assert issue[:4] == ("检查记录", 5, None, None)
+        assert {first[8], second[8]} == {"NOT_USED"}
+    finally:
+        exported.close()
+
+
+def test_department_xls_content_reads_his_and_skips_only_amount_subheaders(tmp_path):
+    original = tmp_path / "department.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "日报"
+    sheet.append(["科室工作日报"])
+    sheet.append(["行号", "描述", "科室小结", "任务ID", "HIS号", "金额"])
+    sheet.merge_cells("F2:I2")
+    sheet.append([None, None, None, None, None, "单价", "统收", "自费", "实收"])
+    sheet.append([35, "甲状腺形态正常", "甲状腺未见异常", "RUN-001", "01001", 0])
+    sheet.append([58, None, None, "RUN-002", "01002", 0])
+    book.save(original)
+    source = original.rename(tmp_path / "department.xls")
+
+    assert list_sheets(source) == ["日报"]
+    reports = read_reports(source, load_config(CONFIG))
+    assert [(r.excel_row, r.patient_id, r.department_summary) for r in reports] == [
+        (4, "01001", True), (5, "01002", True),
+    ]
+    assert [report.source_row_number for report in reports] == ["35", "58"]
+    assert reports[1].findings == ""
+    assert reports[1].diagnosis == ""
 
 
 def test_all_sheets_skips_blank_sheets_but_explicit_blank_selection_fails(tmp_path):
@@ -87,20 +166,28 @@ def test_all_sheets_skips_blank_sheets_but_explicit_blank_selection_fails(tmp_pa
     assert len(reports) == 1
     assert reports[0].sheet_name == "数据"
 
-    import pytest
     with pytest.raises(ExcelInputError, match="为空"):
         read_reports(source, config, ["空白1"])
 
 
-def test_duplicate_semantic_columns_fail_with_clear_message(tmp_path):
+@pytest.mark.parametrize(
+    ("title", "headers"),
+    [
+        (None, ["检查所见", "超声所见", "诊断印象"]),
+        ("科室工作日报", ["描述", "检查所见", "科室小结"]),
+    ],
+)
+def test_duplicate_semantic_columns_fail_with_clear_message(tmp_path, title, headers):
     source = tmp_path / "duplicate_headers.xlsx"
     book = Workbook()
     sheet = book.active
-    sheet.append(["检查所见", "超声所见", "诊断印象"])
+    if title:
+        sheet.append([title])
+        sheet.merge_cells("A1:C1")
+    sheet.append(headers)
     sheet.append(["肝未见异常", "肝未见异常", "肝未见异常声像"])
     book.save(source)
 
-    import pytest
     with pytest.raises(ExcelInputError, match="检查所见列不唯一"):
         read_reports(source, load_config(CONFIG))
 

@@ -16,7 +16,7 @@ from .ai_checker import SemanticCheckResult, SemanticChecker
 from .ai_client import DEFAULT_QWEN_BASE_URL, QwenClient
 from .batch_runner import BatchRunner
 from .config import AppConfig, load_config
-from .excel_io import export_results, list_sheets, read_reports
+from .excel_io import INPUT_EXTENSIONS, export_results, list_sheets, read_reports
 from .models import Issue, Report
 from .rule_engine import RuleEngine
 from .text_processor import extract_measurements, normalize_gender, split_clauses
@@ -315,7 +315,7 @@ class ReportQCApp(tk.Tk):
         card = ttk.Frame(parent, style="Card.TFrame", padding=16)
         card.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         card.columnconfigure(1, weight=1)
-        self._section_heading(card, "1", "选择文件与检查范围", "支持 .xlsx；输出文件不会覆盖原始数据")
+        self._section_heading(card, "1", "选择文件与检查范围", "支持新版 Excel，包含部分 .xls 后缀的日报")
 
         ttk.Label(card, text="输入 Excel", style="Card.TLabel").grid(row=1, column=0, sticky="w", pady=(13, 5))
         self.input_entry = ttk.Entry(card, textvariable=self.input_var)
@@ -576,7 +576,7 @@ class ReportQCApp(tk.Tk):
         self.geometry(f"{width}x{height}+{x}+{y}")
 
     def _choose_input(self) -> None:
-        path = filedialog.askopenfilename(filetypes=[("Excel 文件", "*.xlsx")])
+        path = filedialog.askopenfilename(filetypes=[("Excel 文件", tuple(f"*{ext}" for ext in INPUT_EXTENSIONS))])
         if not path:
             return
         self.input_var.set(path)
@@ -666,8 +666,8 @@ class ReportQCApp(tk.Tk):
         source_text = self.input_var.get().strip()
         output_text = self.output_var.get().strip()
         source = Path(source_text).expanduser() if source_text else Path()
-        if not source_text or not source.is_file() or source.suffix.lower() != ".xlsx":
-            messagebox.showwarning("缺少输入", "请选择有效的 .xlsx 输入文件")
+        if not source_text or not source.is_file() or source.suffix.lower() not in INPUT_EXTENSIONS:
+            messagebox.showwarning("缺少输入", "请选择 .xlsx 文件或使用 .xls 后缀的新版 Excel 日报")
             return
         if not output_text or Path(output_text).suffix.lower() != ".xlsx":
             messagebox.showwarning("输出路径无效", "请选择有效的 .xlsx 输出文件")

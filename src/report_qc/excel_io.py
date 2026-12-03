@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from zipfile import BadZipFile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -15,18 +18,32 @@ class ExcelInputError(ValueError):
     pass
 
 
+INPUT_EXTENSIONS = (".xlsx", ".xls")
+AMOUNT_SUBHEADERS = {"单价", "统收", "自费", "实收"}
+
+
+@contextmanager
+def _open_workbook(path: str | Path):
+    # 部分日报使用 .xls 扩展名，内容仍是新版 Excel 工作簿。
+    with Path(path).open("rb") as file:
+        try:
+            workbook = load_workbook(file, read_only=True, data_only=True)
+        except BadZipFile as exc:
+            raise ExcelInputError("无法读取该 Excel 文件。旧版 .xls 请先另存为 .xlsx") from exc
+        try:
+            yield workbook
+        finally:
+            workbook.close()
+
+
 def list_sheets(path: str | Path) -> list[str]:
-    workbook = load_workbook(path, read_only=True, data_only=True)
-    try:
+    with _open_workbook(path) as workbook:
         return list(workbook.sheetnames)
-    finally:
-        workbook.close()
 
 
 def read_reports(path: str | Path, config: AppConfig, sheet_names: list[str] | None = None) -> list[Report]:
-    workbook = load_workbook(path, read_only=True, data_only=True)
     reports: list[Report] = []
-    try:
+    with _open_workbook(path) as workbook:
         explicitly_selected = sheet_names is not None
         selected = sheet_names or list(workbook.sheetnames)
         missing_sheets = set(selected) - set(workbook.sheetnames)
@@ -37,25 +54,31 @@ def read_reports(path: str | Path, config: AppConfig, sheet_names: list[str] | N
             # 部分体检系统导出的 OOXML 会把实际数百行、数十列的范围错误标成 A1。
             # openpyxl 只读模式默认信任该元数据，因此必须按实际 XML 单元格重新读取范围。
             sheet.reset_dimensions()
-            rows = sheet.iter_rows(values_only=True)
-            try:
-                header_row = next(rows)
-            except StopIteration:
-                if explicitly_selected:
-                    raise ExcelInputError(f"工作表“{sheet_name}”为空")
-                continue
-            headers = [clean_cell(value) for value in header_row]
-            if not any(headers):
+            rows = enumerate(sheet.iter_rows(values_only=True), start=1)
+            headers = _read_headers(rows, config)
+            if not headers:
                 if explicitly_selected:
                     raise ExcelInputError(f"工作表“{sheet_name}”为空")
                 continue
             mapping = _column_mapping(headers, config, sheet_name)
-            for excel_row, values in enumerate(rows, start=2):
-                if not any(clean_cell(value) for value in values):
+            department_summary = (
+                headers[mapping["findings"]] == "描述"
+                and headers[mapping["diagnosis"]] == "科室小结"
+            )
+            skip_amount_subheaders = department_summary and "金额" in headers
+            for excel_row, values in rows:
+                cells = tuple(clean_cell(value) for value in values)
+                populated = set(cells) - {""}
+                if not populated:
                     continue
+                if skip_amount_subheaders and populated <= AMOUNT_SUBHEADERS:
+                    continue
+                skip_amount_subheaders = False
+
                 def value(key: str) -> str:
                     index = mapping.get(key)
-                    return clean_cell(values[index]) if index is not None and index < len(values) else ""
+                    return cells[index] if index is not None and index < len(cells) else ""
+
                 reports.append(Report(
                     sheet_name=sheet_name,
                     excel_row=excel_row,
@@ -68,10 +91,28 @@ def read_reports(path: str | Path, config: AppConfig, sheet_names: list[str] | N
                     writer_name=value("writer"),
                     doctor_name=value("doctor"),
                     supervisor_name=value("supervisor"),
+                    task_id=value("task_id"),
+                    exam_item=value("exam_item"),
+                    department_summary=department_summary,
+                    source_row_number=value("source_row_number"),
                 ))
-    finally:
-        workbook.close()
     return reports
+
+
+def _read_headers(rows: Iterator[tuple[int, tuple[object, ...]]], config: AppConfig) -> list[str]:
+    required_aliases = set(config.columns["findings"]) | set(config.columns["diagnosis"])
+    first_title: list[str] = []
+    for _, values in rows:
+        headers = [clean_cell(value) for value in values]
+        labels = [header for header in headers if header]
+        if not labels:
+            continue
+        if len(labels) > 1 or labels[0] in required_aliases:
+            return headers
+        # 合并的报表标题在只读模式下只有一个有值的单元格。
+        if not first_title:
+            first_title = headers
+    return first_title
 
 
 def _column_mapping(headers: list[str], config: AppConfig, sheet_name: str) -> dict[str, int]:
@@ -105,40 +146,50 @@ def export_results(
 ) -> Path:
     output = Path(path)
     workbook = Workbook()
+    ordered_results = _ordered_results(results)
+    extra_columns = [
+        (header, field)
+        for header, field in (
+            ("任务ID", "task_id"), ("项目", "exam_item"), ("表内行号", "source_row_number"),
+        )
+        if any(getattr(result.report, field) for result in ordered_results)
+    ]
+    extra_headers = [header for header, _ in extra_columns]
     detail = workbook.active
     detail.title = "问题明细"
     detail_headers = [
         "来源工作表", "原始行号", "HIS患者ID", "姓名", "规则编码", "规则名称", "问题等级",
-        "问题说明", "所见证据", "诊断证据", "来源", "AI置信度", "原始所见", "原始诊断",
+        "问题说明", "所见证据", "诊断证据", "来源", "AI置信度", "原始所见", "原始诊断", *extra_headers,
     ]
     detail.append(detail_headers)
-    ordered_results = _ordered_results(results)
     for result in ordered_results:
         report = result.report
+        extra_values = [getattr(report, field) for _, field in extra_columns]
         for issue in result.issues:
             detail.append([
                 report.sheet_name, report.excel_row, report.patient_id, report.patient_name,
                 issue.rule_id, issue.rule_name, issue.level.value, issue.message,
                 issue.finding_evidence, issue.diagnosis_evidence, issue.source,
-                issue.confidence, report.findings, report.diagnosis,
+                issue.confidence, report.findings, report.diagnosis, *extra_values,
             ])
 
     summary = workbook.create_sheet("报告汇总")
     summary_headers = [
         "来源工作表", "原始行号", "HIS患者ID", "姓名", "状态", "ERROR数量",
         "WARNING数量", "REVIEW数量", "AI状态", "AI说明", "AI输入Token", "AI输出Token",
-        "汇总错因", "原始所见", "原始诊断",
+        "汇总错因", "原始所见", "原始诊断", *extra_headers,
     ]
     summary.append(summary_headers)
     for result in ordered_results:
         report = result.report
+        extra_values = [getattr(report, field) for _, field in extra_columns]
         summary.append([
             report.sheet_name, report.excel_row, report.patient_id, report.patient_name,
             result.status.value, result.count(Level.ERROR), result.count(Level.WARNING),
             result.count(Level.REVIEW), result.ai_status.value, result.system_message,
             result.ai_input_tokens, result.ai_output_tokens,
             "；".join(f"[{issue.rule_id}] {issue.message}" for issue in result.issues),
-            report.findings, report.diagnosis,
+            report.findings, report.diagnosis, *extra_values,
         ])
     if runtime_errors:
         errors = workbook.create_sheet("运行异常")

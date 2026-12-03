@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from .config import AppConfig
 from .models import Clause, Issue, Level, Measurement, Report
 from .text_anomaly import find_text_anomalies
-from .text_processor import extract_measurements, normalize_gender, normalize_side, split_clauses
+from .text_processor import VALID_NUMBER, extract_measurements, normalize_gender, normalize_side, split_clauses
 
 
 RULE_NAMES = {
@@ -48,6 +48,22 @@ DAMAGED_COMPOSITE_RE = re.compile(
     r"(?P<value>(?:大小|范围)\s*(?:约\s*)?"
     r"\d+(?:\.\d+)?(?:\s*[，,、]\s*\d+(?:\.\d+)?){1,2}(?:\s*整)?)"
     r"(?!\s*(?:cm|mm|[×xX]|\d))",
+    re.IGNORECASE,
+)
+DAMAGED_LENGTH_RE = re.compile(
+    rf"(?<![\d.])(?P<value>{VALID_NUMBER}\s*(?:"
+    rf"[×xX]\s*c\s*{VALID_NUMBER}\s*(?:cm|mm|m)"
+    rf"|m(?:\s*[×xX]\s*{VALID_NUMBER}\s*(?:cm|mm)){{1,2}}))(?![a-z])",
+    re.IGNORECASE,
+)
+BARE_LENGTH_UNIT_RE = re.compile(
+    r"(?:厚度?|内径|直径|长径|宽径|深度?|距离|大小)\s*[:：]?\s*(?:约|为)?\s*"
+    rf"(?P<value>{VALID_NUMBER}\s*m)(?=\s*(?:[，,、。；;）)]|$))",
+    re.IGNORECASE,
+)
+INCOMPLETE_COMPOSITE_RE = re.compile(
+    r"(?:大小|范围|厚度?|长径|内径)\s*[:：]?\s*(?:约|为)?\s*"
+    rf"(?P<value>[×xX]\s*(?:{VALID_NUMBER}\s*)?(?:cm|mm))(?![A-Za-z])",
     re.IGNORECASE,
 )
 F002_RE = re.compile(
@@ -246,6 +262,7 @@ THYROID_UNEVEN_DIAG_RE = re.compile(
 NORMAL_DIAGNOSIS_RE = re.compile(
     r"未见(?:明显)?异常(?:声像|回声|改变)?|正常声像"
 )
+DIAGNOSIS_NUMBER_PREFIX_RE = re.compile(r"^(?:[（(]\d+[）)]|\d+[、.])\s*")
 NORMAL_GROUP_ALIASES = {
     "肝": {"肝"},
     "肝脏": {"肝"},
@@ -260,6 +277,11 @@ NORMAL_GROUP_ALIASES = {
     "右肾": {"右肾"},
     "双肾": {"左肾", "右肾"},
     "两肾": {"左肾", "右肾"},
+    "左输尿管": {"左输尿管"},
+    "右输尿管": {"右输尿管"},
+    "左侧输尿管": {"左输尿管"},
+    "右侧输尿管": {"右输尿管"},
+    "双侧输尿管": {"左输尿管", "右输尿管"},
     "膀胱": {"膀胱"},
     "子宫": {"子宫"},
     "宫颈": {"宫颈"},
@@ -298,7 +320,8 @@ ORGAN_ASSESSMENT_RE = re.compile(
     r"(?P<limited>"
     r"盆腔可见膀胱及肠管回声|其内可见导尿管球囊回声|显示可探及|"
     r"显示不清|显示欠清|探查不清|探查不满意|观察受限|检查受限|"
-    r"未显示|无法显示|不能显示|充盈欠佳|充盈不佳|欠充盈|尿少|无尿"
+    r"未能?显示|无法显示|不能显示|(?:未能?|无法|不能)探及(?=\s*(?:[，,。；;、]|$))|"
+    r"充盈欠佳|充盈不佳|欠充盈|尿少|无尿"
     r")"
     r"|(?P<evaluable>"
     r"大小|形态|轮廓|位置|厚度|长径|内径|体积|回声|结构|包膜|边界|"
@@ -309,8 +332,74 @@ ORGAN_ASSESSMENT_RE = re.compile(
 )
 DIAGNOSIS_ASSERTION_RE = re.compile(
     r"声像|未见|正常|异常|囊肿|结石|结节|钙化|扩张|增宽|增生|"
-    r"肥大|偏小|回声|显示不清|观察受限|检查受限|充盈欠佳|切除|术后|"
-    r"妊娠|早孕|表现|改变"
+    r"肥大|增大|稍大|偏大|缩小|稍小|偏小|萎缩|(?:增|稍)厚|回声|"
+    r"显示不清|观察受限|检查受限|充盈欠佳|切除|术后|妊娠|早孕|表现|改变|"
+    r"病变|病灶|息肉|积液|肌瘤|结晶|[欠不]均匀|毛糙|[欠不]光滑|透声欠佳|光点增粗"
+)
+NAMED_ORGAN_CONCLUSIONS = {
+    "肝": re.compile(r"脂肪肝|肝硬化|肝(?:脏|内)?血管瘤"),
+    "肾": re.compile(r"融合肾|马蹄形?肾"),
+    "子宫": re.compile(r"绝经(?:期|后)子宫|节育器(?:位置(?:正常|异常|偏低)|移位|下移)"),
+}
+DEPARTMENT_FINDING_HEADER_RE = re.compile(r"(?:^|[\r\n。；;|])\s*[（(]\d+[）)]\s*([^：:。；;\r\n]{1,18})[:：]")
+DEPARTMENT_NORMAL_FINDINGS = {
+    "肝": r"肝脏切面形态轮廓清晰，实质光点分布均匀，肝内管系走行清晰，门静脉不宽",
+    "胆囊": r"胆囊大小形态正常，囊壁光整，囊腔内透声好，胆总管无扩张",
+    "脾": r"脾不厚，其内未见(?:明显)?异常回声",
+    "肾": r"[左右]肾切面形态轮廓清晰，大小正常，实质光点分布均匀，集合系光点群未见分离，内未见(?:明显)?异常回声",
+    "膀胱": r"膀胱充盈，壁光滑，内透声好，未见明显占位性病变",
+    "卵巢": r"双侧附件区未见(?:明显)?异常回声",
+}
+NECK_NODE_SIDE_RE = re.compile(
+    r"颈部\s*(?P<side>[左右双两])侧\s*(?P<region>[IVXⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*区"
+    r"[^，,。；;：:]{0,35}?(?P<lesion>低回声光团)",
+    re.IGNORECASE,
+)
+AXILLARY_BREAST_SIDE_RE = re.compile(
+    r"(?P<side>[左右双两])侧腋窝[^，,。；;：:]{0,28}?(?P<lesion>类似乳腺组织区|乳腺样组织|副乳)"
+)
+THYROID_SIDE_SUBJECT = (
+    r"甲状腺(?P<side>[左右双两])侧?叶(?:[上中下]{1,2}[极级])?"
+    r"(?:[、及和与](?:甲状腺)?(?P<paired_side>[左右])侧?叶)?"
+)
+THYROID_FINDING_VERB = THYROID_SIDE_SUBJECT + r"[^，,。；;]{0,13}?(?P<verb>探及|可见|见)"
+THYROID_DIAGNOSIS_SIDE = THYROID_SIDE_SUBJECT + r"[^，,。；;]{0,10}?"
+BREAST_FINDING_SIDE = (
+    r"(?P<side>[左右双两])侧(?:乳腺|腺体)[^，,。；;]{0,34}?(?P<verb>探及|可见|见)"
+    r"[^，,。；;]{0,33}?"
+)
+BREAST_DIAGNOSIS_SIDE = r"(?P<side>[左右双两])侧乳腺[^，,。；;]{0,10}?"
+DEPARTMENT_SIDE_CHECKS = (
+    ("甲状腺", "囊实性结节",
+     re.compile(THYROID_FINDING_VERB + r"(?:(?!(?:甲状腺)?[左右双两]侧?叶)[^。；;]){0,90}?(?P<lesion>囊实性(?:混合回声)?结节)"),
+     re.compile(THYROID_DIAGNOSIS_SIDE + r"(?P<lesion>囊实性结节)")),
+    ("甲状腺", "囊性结节",
+     re.compile(THYROID_FINDING_VERB + r"(?:(?!囊实性|(?:甲状腺)?[左右双两]侧?叶)[^。；;]){0,90}?(?P<lesion>无回声(?!晕|为主))"),
+     re.compile(THYROID_DIAGNOSIS_SIDE + r"(?P<lesion>囊性结节)")),
+    ("乳腺", "低回声结节", re.compile(BREAST_FINDING_SIDE + r"(?P<lesion>低回声(?!晕))"),
+     re.compile(BREAST_DIAGNOSIS_SIDE + r"(?P<lesion>实性结节)")),
+    ("乳腺", "囊性结节", re.compile(BREAST_FINDING_SIDE + r"(?P<lesion>无回声(?!晕))"),
+     re.compile(BREAST_DIAGNOSIS_SIDE + r"(?P<lesion>囊性结节)")),
+    ("附件区", "无回声区",
+     re.compile(r"(?P<side>[左右双两])侧附件区(?P<verb>探及|可见|见)[^，,。；;]{0,35}?(?P<lesion>无回声区)"),
+     re.compile(r"(?P<side>[左右双两])侧附件区[^，,。；;]{0,8}?(?P<lesion>无回声区)")),
+)
+DEPARTMENT_POSITIVE_OMISSIONS = (
+    ("子宫", "子宫壁低回声光团",
+     re.compile(r"(?:子宫(?:前|后)?壁|肌壁间|[左右]?[前后]壁)(?:约)?(?P<verb>探及|可见|见)[^，,。；;]{0,45}?低回声(?:光团|结节)"),
+     re.compile(r"(?:子宫|宫壁|肌壁)[^。；;]{0,30}?(?P<lesion>肌瘤|腺肌瘤|低回声(?:光团|结节)|占位)")),
+    ("肝", "肝内无回声区",
+     re.compile(r"肝内(?P<verb>探及|可见|见)[^，,。；;]{0,20}?无回声区"),
+     re.compile(r"肝(?:脏|内)?[^。；;]{0,20}?(?P<lesion>囊肿|囊性(?:病灶|结构)|无回声区)")),
+    ("心脏", "室间隔增厚",
+     re.compile(r"室间隔(?:略|稍|轻度|明显)?增厚"),
+     re.compile(r"室间隔(?:略|稍|轻度|明显)?增厚")),
+)
+DEPARTMENT_POSITIVE_NORMAL_CONFLICTS = (
+    ("肝", "肝实质分布不均且回声增强",
+     re.compile(r"肝(?:脏)?[^。；;]{0,22}?实质(?:光点)?分布[欠不]均匀[^。；;]{0,22}?回声增强")),
+    ("胆囊", "胆囊内有附壁回声光斑",
+     re.compile(r"胆囊[^。；;]{0,25}?囊内(?P<verb>探及|可见|见)[^。；;]{0,50}?光斑附着")),
 )
 ADVICE_ONLY_RE = re.compile(r"^(?:建议|请|必要时|结合|复查|随访|定期)")
 UTERINE_RELATED_DIAGNOSIS_RE = re.compile(
@@ -370,16 +459,18 @@ class RuleEngine:
         issues.extend(self._missing(report))
         if report.findings:
             issues.extend(self._raw_format(report.findings, "FINDINGS"))
-            issues.extend(self._format(findings))
+            issues.extend(self._format(findings, department_summary=report.department_summary))
             issues.extend(self._thresholds(findings))
             issues.extend(self._findings_consistency(findings))
         if report.diagnosis:
             issues.extend(self._raw_format(report.diagnosis, "DIAGNOSIS"))
-            issues.extend(self._format(diagnosis))
-            issues.extend(self._diagnosis_completeness(diagnosis))
+            issues.extend(self._format(diagnosis, department_summary=report.department_summary))
+            issues.extend(self._diagnosis_completeness(diagnosis, department_summary=report.department_summary))
         issues.extend(self._gender_organs(report, findings + diagnosis))
         if report.findings and report.diagnosis:
             issues.extend(self._special(report, findings, diagnosis))
+            if report.department_summary:
+                issues.extend(self._department_checks(findings, diagnosis))
         return self._dedupe(report, issues)
 
     def _issue(
@@ -495,23 +586,41 @@ class RuleEngine:
         if self.config.enabled("M004") and normalize_gender(report.gender) == "未知":
             yield self._issue("M004", "性别为空或无法识别")
 
-    def _format(self, clauses: list[Clause]) -> Iterable[Issue]:
+    def _format(self, clauses: list[Clause], *, department_summary: bool = False) -> Iterable[Issue]:
+        f001 = self.config.rule("F001")
+        exemptions = set(f001.get("exemptions", []))
+        optional_fields = ()
+        if department_summary:
+            exemptions.update(f001.get("department_exemptions", []))
+            optional_fields = tuple(self.config.rule("F003").get("department_optional_fields", []))
         for clause in clauses:
             text = clause.text
             malformed_matches = list(MALFORMED_NUMBER_RE.finditer(text))
-            damaged_composites = list(DAMAGED_COMPOSITE_RE.finditer(text))
+            damaged_sizes = [
+                *DAMAGED_COMPOSITE_RE.finditer(text),
+                *DAMAGED_LENGTH_RE.finditer(text),
+                *BARE_LENGTH_UNIT_RE.finditer(text),
+            ]
+            incomplete = list(INCOMPLETE_COMPOSITE_RE.finditer(text)) if department_summary else []
+            if self.config.enabled("F004"):
+                damaged_sizes.extend(incomplete)
             malformed_regions = [
                 _numeric_fragment_region(text, match.start(), match.end())
                 for match in malformed_matches
             ]
+            malformed_regions.extend(match.span("value") for match in damaged_sizes)
             if self.config.enabled("F004"):
                 for match in malformed_matches:
                     yield self._issue("F004", f"数值格式损坏：{match.group(0)}", clause=clause)
-                for match in damaged_composites:
+                for match in damaged_sizes:
+                    value = match.group("value")
+                    message = (
+                        f"复合尺寸“{value}”缺少数值，请核对乘号两侧"
+                        if match.re is INCOMPLETE_COMPOSITE_RE
+                        else f"尺寸“{value}”的乘号或单位疑似有误，请核对“×”及 cm/mm"
+                    )
                     yield self._issue(
-                        "F004",
-                        f"二维尺寸“{match.group('value')}”疑似把乘号或单位写坏；请改用“×”并补充 cm/mm",
-                        clause=clause,
+                        "F004", message, clause=clause,
                     )
             if self.config.enabled("F002"):
                 for match in F002_RE.finditer(text):
@@ -526,10 +635,14 @@ class RuleEngine:
                         for measurement in measurements
                     ):
                         continue
+                    if self.config.enabled("F004") and any(_overlaps(match.span(), size.span("value")) for size in incomplete):
+                        continue
+                    prefix = text[:match.start()].rstrip("约:： \t")
+                    if clause.section == "FINDINGS" and optional_fields and prefix.endswith(optional_fields):
+                        continue
                     yield self._issue("F003", f"单位 {match.group(1)} 前缺少数值", clause=clause)
             if self.config.enabled("F001"):
-                exemptions = set(self.config.rule("F001").get("exemptions", []))
-                for match in re.finditer(r"([\u4e00-\u9fff]{2,6})\1", text):
+                for match in re.finditer(r"([\u4e00-\u9fff]{2,6})\1|见见", text):
                     if match.group(0) not in exemptions:
                         yield self._issue("F001", f"发现连续重复词语：{match.group(0)}", clause=clause)
             if self.config.enabled("F005"):
@@ -751,7 +864,9 @@ class RuleEngine:
                     side="LEFT" if side == "左" else "RIGHT",
                 )
 
-    def _diagnosis_completeness(self, diagnosis: list[Clause]) -> Iterable[Issue]:
+    def _diagnosis_completeness(
+        self, diagnosis: list[Clause], *, department_summary: bool = False
+    ) -> Iterable[Issue]:
         if self.config.enabled("S012"):
             rule = self.config.rule("S012")
             organ_terms = rule.get("organ_terms", [
@@ -763,6 +878,11 @@ class RuleEngine:
             for clause in diagnosis:
                 units = _breast_diagnosis_units(clause.text, organ_terms)
                 for index, unit in enumerate(units, 1):
+                    if department_summary:
+                        text = DIAGNOSIS_NUMBER_PREFIX_RE.sub("", unit)
+                        axilla = AXILLARY_BREAST_SIDE_RE.match(text)
+                        if axilla and not any(term in text[axilla.end():] for term in organ_terms):
+                            continue
                     if _is_advice_only_breast_clause(unit, exemption_prefixes, organ_terms):
                         continue
                     normalized = unicodedata.normalize("NFKC", unit)
@@ -781,7 +901,7 @@ class RuleEngine:
             normal_subjects: dict[str, Clause] = {}
             for clause in diagnosis:
                 positives.extend(_positive_diagnosis_facts(clause))
-                for subject in _normal_diagnosis_subjects(clause.text):
+                for subject in _normal_diagnosis_subjects(clause.text, department_summary=department_summary):
                     normal_subjects.setdefault(subject, clause)
             for subject, label, positive_clause in positives:
                 normal_clause = normal_subjects.get(subject)
@@ -807,7 +927,77 @@ class RuleEngine:
                     side=side,
                 )
 
+    def _department_checks(self, findings: list[Clause], diagnosis: list[Clause]) -> Iterable[Issue]:
+        if self.config.enabled("L002"):
+            for organ, lesion, finding_pattern, diagnosis_pattern in DEPARTMENT_SIDE_CHECKS:
+                finding_sides = _side_evidence(findings, finding_pattern).get("", {})
+                diagnosis_sides = _side_evidence(diagnosis, diagnosis_pattern).get("", {})
+                if not finding_sides or not diagnosis_sides or finding_sides.keys() == diagnosis_sides.keys():
+                    continue
+                finding_clauses = tuple(dict.fromkeys(finding_sides.values()))
+                diagnosis_clauses = tuple(dict.fromkeys(diagnosis_sides.values()))
+                finding_scope = "双侧" if len(finding_sides) == 2 else f"{next(iter(finding_sides))}侧"
+                diagnosis_scope = "双侧" if len(diagnosis_sides) == 2 else f"{next(iter(diagnosis_sides))}侧"
+                yield self._issue(
+                    "L002",
+                    f"{organ}{lesion}在所见为{finding_scope}，小结为{diagnosis_scope}，请核对范围",
+                    section="BOTH", organ=organ,
+                    finding_evidence="；".join(clause.text for clause in finding_clauses),
+                    diagnosis_evidence="；".join(clause.text for clause in diagnosis_clauses),
+                    clause_id="+".join(clause.id for clause in finding_clauses + diagnosis_clauses),
+                )
+
+        if self.config.enabled("L003"):
+            for organ, feature, finding_pattern in DEPARTMENT_POSITIVE_NORMAL_CONFLICTS:
+                finding = next((clause for clause, _ in _asserted_matches(findings, finding_pattern)), None)
+                conclusion = next(
+                    (clause for clause in diagnosis if organ in _normal_diagnosis_subjects(clause.text, department_summary=True)),
+                    None,
+                )
+                if finding and conclusion:
+                    yield self._issue(
+                        "L003", f"所见记录{feature}，小结却将{organ}列为未见异常，请核对",
+                        section="BOTH", organ=organ,
+                        finding_evidence=finding.text, diagnosis_evidence=conclusion.text,
+                        clause_id=f"{finding.id}+{conclusion.id}",
+                    )
+
+        if self.config.enabled("S022"):
+            for organ, feature, finding_pattern, diagnosis_pattern in DEPARTMENT_POSITIVE_OMISSIONS:
+                finding = next(
+                    (clause for clause, _ in _asserted_matches(findings, finding_pattern)
+                     if organ != "子宫" or re.search(r"子宫|宫壁", clause.text)),
+                    None,
+                )
+                if finding and next(_asserted_matches(diagnosis, diagnosis_pattern), None) is None:
+                    yield self._issue(
+                        "S022", f"所见记录了{feature}，科室小结未覆盖这项异常",
+                        section="BOTH", organ=organ, finding_evidence=finding.text,
+                        diagnosis_evidence="；".join(clause.text for clause in diagnosis),
+                        clause_id=finding.id,
+                    )
+
     def _special(self, report: Report, findings: list[Clause], diagnosis: list[Clause]) -> Iterable[Issue]:
+        if self.config.enabled("L002"):
+            neck_findings = _side_evidence(findings, NECK_NODE_SIDE_RE)
+            neck_diagnosis = _side_evidence(diagnosis, NECK_NODE_SIDE_RE)
+            for region in sorted(neck_findings.keys() & neck_diagnosis.keys()):
+                finding_sides = neck_findings[region]
+                diagnosis_sides = neck_diagnosis[region]
+                if len(finding_sides) != 1 or len(diagnosis_sides) != 1 or finding_sides.keys() == diagnosis_sides.keys():
+                    continue
+                finding_side, finding_clause = next(iter(finding_sides.items()))
+                diagnosis_side, diagnosis_clause = next(iter(diagnosis_sides.items()))
+                yield self._issue(
+                    "L002",
+                    f"颈部 {region} 区低回声光团在所见写{finding_side}侧，诊断写{diagnosis_side}侧，请核对侧别",
+                    section="BOTH",
+                    finding_evidence=finding_clause.text,
+                    diagnosis_evidence=diagnosis_clause.text,
+                    clause_id=f"{finding_clause.id}+{diagnosis_clause.id}",
+                    organ="颈部",
+                )
+
         if self.config.enabled("S001"):
             rule = self.config.rule("S001")
             aliases = rule.get("aliases", ["肝外胆管内径", "胆总管内径"])
@@ -1170,8 +1360,11 @@ class RuleEngine:
                     organ="甲状腺",
                 )
 
-        if self.config.enabled("S020"):
-            configured = self.config.rule("S020").get(
+        settings = self.config.rule("S020")
+        if self.config.enabled("S020") and (
+            not report.department_summary or settings.get("department_require_all_organs", True)
+        ):
+            configured = settings.get(
                 "required_organs",
                 list(REQUIRED_CONCLUSION_ALIASES),
             )
@@ -1184,13 +1377,21 @@ class RuleEngine:
                 applicable.discard("卵巢")
             examined = _examined_required_organs(findings, applicable)
             covered = _diagnosed_required_organs(diagnosis, applicable)
-            for organ in sorted(examined.keys() - covered.keys()):
+            missing = examined.keys() - covered.keys()
+            normal_level = settings.get("department_normal_level")
+            normal_organs = set()
+            if missing and covered and report.department_summary and normal_level is not None:
+                normal_organs = _department_normal_organs(report.findings, missing)
+            for organ in sorted(missing):
                 finding_clause = examined[organ]
                 accessory_clause = next(
                     (clause for clause in diagnosis if organ == "脾" and "副脾" in clause.text),
                     None,
                 )
                 message = f"所见已检查{organ}，但诊断缺少{organ}结论"
+                level = Level(normal_level) if organ in normal_organs else None
+                if level is not None and level != Level.ERROR:
+                    message = f"所见中{organ}使用正常描述模板，科室小结未单列该项，请按书写要求复核"
                 if accessory_clause:
                     message += "；副脾是独立结构，不能代替脾脏结论"
                 yield self._issue(
@@ -1207,6 +1408,7 @@ class RuleEngine:
                         if entry
                     ),
                     organ=organ,
+                    level=level,
                 )
 
         if self.config.enabled("S021"):
@@ -1265,6 +1467,22 @@ class RuleEngine:
                     diagnosis_evidence="；".join(clause.text for clause in diagnosis),
                     clause_id=finding_clause.id,
                     organ="乳腺",
+                )
+            axillary_findings = _side_evidence(findings, AXILLARY_BREAST_SIDE_RE).get("", {})
+            axillary_diagnosis = _side_evidence(diagnosis, AXILLARY_BREAST_SIDE_RE).get("", {})
+            if len(axillary_findings) == 2 and len(axillary_diagnosis) == 1:
+                missing_side = next(iter(axillary_findings.keys() - axillary_diagnosis.keys()))
+                finding = axillary_findings[missing_side]
+                conclusion = next(iter(axillary_diagnosis.values()))
+                yield self._issue(
+                    "S022",
+                    f"所见双侧腋窝均记录类似乳腺组织，诊断遗漏{missing_side}侧腋窝结论",
+                    section="BOTH",
+                    finding_evidence=finding.text,
+                    diagnosis_evidence=conclusion.text,
+                    clause_id=f"{finding.id}+{conclusion.id}",
+                    organ="腋窝",
+                    side=normalize_side(missing_side),
                 )
 
         if self.config.enabled("S023"):
@@ -1410,10 +1628,38 @@ def _quantity_kind(text: str) -> str:
     return "MULTIPLE" if text in {"多个", "多发", "数个"} else "SINGLE"
 
 
-def _normal_diagnosis_subjects(text: str) -> set[str]:
+def _asserted_matches(
+    clauses: Iterable[Clause], pattern: re.Pattern[str]
+) -> Iterable[tuple[Clause, re.Match[str]]]:
+    anchor = "verb" if "verb" in pattern.groupindex else "lesion" if "lesion" in pattern.groupindex else 0
+    for clause in clauses:
+        text = DIAGNOSIS_NUMBER_PREFIX_RE.sub("", clause.text)
+        if ADVICE_ONLY_RE.match(text):
+            continue
+        for match in pattern.finditer(text):
+            if not _is_negated_at(text, match.start(anchor)):
+                yield clause, match
+
+
+def _side_evidence(clauses: Iterable[Clause], pattern: re.Pattern[str]) -> dict[str, dict[str, Clause]]:
+    by_region: dict[str, dict[str, Clause]] = {}
+    for clause, match in _asserted_matches(clauses, pattern):
+        region = unicodedata.normalize("NFKC", match.groupdict().get("region", "")).upper()
+        paired_side = match.groupdict().get("paired_side") or ""
+        sides = "左右" if match["side"] in "双两" else match["side"] + paired_side
+        evidence = by_region.setdefault(region, {})
+        for side in sides:
+            evidence.setdefault(side, clause)
+    return by_region
+
+
+def _normal_diagnosis_subjects(text: str, *, department_summary: bool = False) -> set[str]:
     """Return subjects covered by an explicit whole-organ normal conclusion."""
+    text = DIAGNOSIS_NUMBER_PREFIX_RE.sub("", text)
     subjects: set[str] = set()
     for match in NORMAL_DIAGNOSIS_RE.finditer(text):
+        if department_summary and text[match.end():].lstrip().startswith(("区", "灶", "团", "斑", "占位", "结节", "肿块")):
+            continue
         prefix = text[:match.start()].strip(" \t，,、；;。:：()（）")
         if not prefix:
             continue
@@ -1426,6 +1672,11 @@ def _normal_diagnosis_subjects(text: str) -> set[str]:
             candidates.append(prefix[comma_boundary + 1:].strip())
         for candidate in candidates:
             candidate = re.sub(r"^(?:余|其余)\s*", "", candidate)
+            if department_summary:
+                candidate = candidate.removesuffix("声像图").rstrip()
+                if candidate == "肝胆脾":
+                    subjects.update(("肝", "胆囊", "脾"))
+                    continue
             tokens = [
                 token.strip(" \t()（）:：")
                 for token in re.split(r"\s*(?:、|，|,|及|和|与)\s*", candidate)
@@ -1614,24 +1865,45 @@ def _diagnosed_required_organs(
 ) -> dict[str, Clause]:
     covered: dict[str, Clause] = {}
     for clause in clauses:
-        stripped = clause.text.strip()
-        if ADVICE_ONLY_RE.match(stripped) or not DIAGNOSIS_ASSERTION_RE.search(stripped):
+        text = DIAGNOSIS_NUMBER_PREFIX_RE.sub("", clause.text.strip())
+        if ADVICE_ONLY_RE.match(text):
             continue
-        if (
-            "子宫" in applicable
-            and UTERINE_RELATED_DIAGNOSIS_RE.search(stripped)
-        ):
-            covered.setdefault("子宫", clause)
-        for organ in applicable:
-            if organ in covered:
+        has_assertion = DIAGNOSIS_ASSERTION_RE.search(text) is not None
+        for organ in applicable - covered.keys():
+            named_conclusion = NAMED_ORGAN_CONCLUSIONS.get(organ)
+            if named_conclusion is not None and named_conclusion.search(text):
+                covered[organ] = clause
                 continue
-            if any(
-                _is_primary_required_mention(organ, stripped, match)
+            if not has_assertion:
+                continue
+            if (organ == "子宫" and UTERINE_RELATED_DIAGNOSIS_RE.search(text)) or any(
+                _is_primary_required_mention(organ, text, match)
                 for pattern in _compiled_required_aliases(organ)
-                for match in pattern.finditer(stripped)
+                for match in pattern.finditer(text)
             ):
                 covered[organ] = clause
     return covered
+
+
+def _department_normal_organs(text: str, missing: set[str]) -> set[str]:
+    headers = list(DEPARTMENT_FINDING_HEADER_RE.finditer(text))
+    if not headers or text[:headers[0].start()].strip():
+        return set()
+    blocks = []
+    for index, header in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
+        label = re.sub(r"[（(][^）)]*[）)]", "", header.group(1)).strip()
+        body = re.sub(r"\s+", "", text[header.end():end]).replace(",", "，").strip("。；;|")
+        blocks.append((label, body))
+
+    normal = set()
+    for organ in missing & DEPARTMENT_NORMAL_FINDINGS.keys():
+        aliases = _compiled_required_aliases(organ)
+        bodies = [body for label, body in blocks if any(alias.fullmatch(label) for alias in aliases)]
+        # 同一器官可能有左右两段，只在每一段都吻合模板时降低级别。
+        if bodies and all(re.fullmatch(DEPARTMENT_NORMAL_FINDINGS[organ], body) for body in bodies):
+            normal.add(organ)
+    return normal
 
 
 def _first_breast_duct_dilation(clauses: Iterable[Clause]) -> Clause | None:
@@ -1736,6 +2008,7 @@ def _valid_measurements(text: str, tail: str, tail_start: int) -> list[Measureme
         _numeric_fragment_region(text, match.start(), match.end())
         for match in MALFORMED_NUMBER_RE.finditer(text)
     ]
+    malformed_regions.extend(match.span() for match in DAMAGED_LENGTH_RE.finditer(text))
     return [
         measurement
         for measurement in extract_measurements(tail)
