@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from report_qc.config import load_config
-from report_qc.models import Report
+from report_qc.models import Level, Report
 from report_qc.rule_engine import RuleEngine
 
 
@@ -243,10 +243,80 @@ def test_s020_understands_obstetric_context_and_uterine_conclusion_aliases():
 
 
 @pytest.mark.parametrize(
+    ("gender", "findings", "diagnosis", "missing"),
+    [
+        ("女", "肝实质回声增强。脾大小正常", "（1）肝:轻度脂肪肝", {"脾"}),
+        ("女", "肝实质回声增强。脾大小正常", "轻度脂肪肝；脾脏增大", set()),
+        ("女", "肝大小正常。胆囊壁毛糙", "胆囊内隆起性病变：息肉？", {"肝"}),
+        ("女", "肝大小正常。双肾形态大小正常", "右肾体积稍小", {"肝"}),
+        ("女", "子宫大小形态正常。双侧卵巢结构清晰", "绝经期子宫", {"卵巢"}),
+        ("女", "子宫形态正常，宫内节育器可见", "节育器位置正常", set()),
+        ("女", "子宫大小形态正常，内膜回声均匀", "宫颈管积液，建议动态观察", set()),
+        ("女", "子宫大小形态正常，内膜回声均匀", "子宫内膜稍增厚", set()),
+        ("男", "前列腺大小正常，膀胱充盈良好", "前列腺稍大", {"膀胱"}),
+        ("女", "甲状腺大小正常，实质回声不均", "甲状腺实质弥漫性病变（请结合实验室检查）", set()),
+        ("女", "肝实质回声增强", "(1)建议复查肝脏以排除脂肪肝", {"肝"}),
+        ("女", "肝实质回声增强", "肝脏彩超", {"肝"}),
+        ("女", "肝实质回声增强", "肝外胆管增宽", {"肝"}),
+    ],
+)
+def test_s020_recognizes_short_conclusions_in_department_report(gender, findings, diagnosis, missing):
+    report = make_report(gender=gender, findings=findings, diagnosis=diagnosis)
+    assert {issue.organ for issue in issues(report) if issue.rule_id == "S020"} == missing
+
+
+@pytest.mark.parametrize(
+    ("department_summary", "extra_finding", "expected"),
+    [
+        (True, "", Level.REVIEW),
+        (False, "", Level.ERROR),
+        (True, "。脾内见低回声结节", Level.ERROR),
+    ],
+)
+def test_s020_only_downgrades_complete_normal_template_in_department_summary(
+    department_summary, extra_finding, expected
+):
+    report = make_report(
+        findings=f"(1)肝:肝实质回声增强。\n(2)脾:脾不厚，其内未见异常回声{extra_finding}",
+        diagnosis="脂肪肝",
+        department_summary=department_summary,
+    )
+    config = load_config(CONFIG)
+    config.rule("S020")["department_require_all_organs"] = True
+    issue = next(issue for issue in RuleEngine(config).check(report) if issue.rule_id == "S020" and issue.organ == "脾")
+    assert issue.level == expected
+
+
+def test_s020_checks_both_kidney_blocks_before_downgrading_department_summary():
+    report = make_report(
+        findings=(
+            "(1)肝:肝实质回声增强。\n"
+            "(2)左肾:左肾切面形态轮廓清晰，大小正常，实质光点分布均匀，"
+            "集合系光点群未见分离，内未见明显异常回声。\n"
+            "(3)右肾:右肾内见强回声光团。"
+        ),
+        diagnosis="轻度脂肪肝",
+        department_summary=True,
+    )
+    config = load_config(CONFIG)
+    config.rule("S020")["department_require_all_organs"] = True
+    issue = next(issue for issue in RuleEngine(config).check(report) if issue.rule_id == "S020" and issue.organ == "肾")
+    assert issue.level == Level.ERROR
+
+
+def test_s020_requires_organ_coverage_for_legacy_reports_only_by_default():
+    report = make_report(findings="肝实质回声增强。脾不厚，其内未见异常回声", diagnosis="脂肪肝")
+    assert "S020" in rule_ids(report)
+    report.department_summary = True
+    assert "S020" not in rule_ids(report)
+
+
+@pytest.mark.parametrize(
     ("gender", "findings", "diagnosis", "organ"),
     [
         ("女", "肝脏显示不清", "胰未见异常声像", "肝"),
         ("女", "胆囊探查不清", "肝未见异常声像", "胆囊"),
+        ("女", "胆囊未探及", "肝未见异常声像", "胆囊"),
         ("女", "脾脏观察受限", "肝未见异常声像", "脾"),
         ("女", "胰腺显示不清", "肝未见异常声像", "胰"),
         ("女", "双肾未显示", "肝未见异常声像", "肾"),

@@ -167,3 +167,17 @@ def test_s020_required_organs_rejects_unknown_organ(tmp_path):
     data["rules"]["S020"]["required_organs"].append("心脏")
     with pytest.raises(ValueError, match=r"S020.*不支持的器官.*心脏"):
         load_config(write_config(tmp_path, data))
+
+
+def test_s020_rejects_invalid_department_normal_level(tmp_path):
+    data = config_data()
+    data["rules"]["S020"]["department_normal_level"] = "PASS"
+    with pytest.raises(ValueError, match=r"S020.*department_normal_level"):
+        load_config(write_config(tmp_path, data))
+
+
+def test_s020_rejects_non_boolean_department_policy(tmp_path):
+    data = config_data()
+    data["rules"]["S020"]["department_require_all_organs"] = "false"
+    with pytest.raises(ValueError, match=r"S020.*department_require_all_organs"):
+        load_config(write_config(tmp_path, data))

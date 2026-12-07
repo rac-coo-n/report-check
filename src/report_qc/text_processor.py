@@ -11,9 +11,10 @@ CLAUSE_SPLIT_RE = re.compile(r"[。；;\r\n]+")
 VALID_NUMBER = r"(?:\d+(?:\.\d+)?)"
 UNIT = r"(?:cm|mm)"
 COMPOSITE_RE = re.compile(
-    rf"(?:约\s*)?({VALID_NUMBER}(?:\s*[×xX]\s*{VALID_NUMBER}){{1,2}})\s*({UNIT})",
+    rf"(?:约\s*)?((?:{VALID_NUMBER}\s*(?:{UNIT})?\s*[×xX]\s*){{1,2}}{VALID_NUMBER})\s*({UNIT})",
     re.IGNORECASE,
 )
+DIMENSION_VALUE_RE = re.compile(rf"({VALID_NUMBER})\s*({UNIT})?", re.IGNORECASE)
 RANGE_RE = re.compile(
     rf"(?:约\s*)?({VALID_NUMBER})\s*[～~\-—至]\s*({VALID_NUMBER})\s*({UNIT})",
     re.IGNORECASE,
@@ -75,8 +76,14 @@ def extract_measurements(text: str) -> list[Measurement]:
         occupied.append((match.start(), match.end()))
 
     for match in COMPOSITE_RE.finditer(text):
-        values = tuple(float(v) for v in re.split(r"\s*[×xX]\s*", match.group(1)))
-        add(match, values, match.group(2))
+        unit = match.group(2).lower()
+        values = []
+        for number, component_unit in DIMENSION_VALUE_RE.findall(match.group(1)):
+            value = float(number)
+            if component_unit and component_unit.lower() != unit:
+                value = value * 10 if unit == "mm" else value / 10
+            values.append(value)
+        add(match, tuple(values), unit)
     for match in RANGE_RE.finditer(text):
         if not _overlaps(match.span(), occupied):
             add(match, (float(match.group(1)), float(match.group(2))), match.group(3), is_range=True)

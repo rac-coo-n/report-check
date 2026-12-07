@@ -1,14 +1,17 @@
 version: "1.0"
 
 columns:
-  findings: ["检查所见", "超声所见"]
-  diagnosis: ["诊断印象", "提示", "超声提示"]
+  findings: ["检查所见", "超声所见", "描述"]
+  diagnosis: ["诊断印象", "提示", "超声提示", "科室小结"]
   patient_name: ["姓名", "患者姓名"]
-  patient_id: ["HIS患者ID", "患者ID", "病历号"]
+  patient_id: ["HIS患者ID", "患者ID", "病历号", "HIS号"]
   gender: ["性别"]
   writer: ["录入员"]
-  doctor: ["检查医生"]
-  supervisor: ["指导医生", "审核医生"]
+  doctor: ["检查医生", "检查医师"]
+  supervisor: ["指导医生", "审核医生", "审核医师"]
+  task_id: ["任务ID"]
+  exam_item: ["项目"]
+  source_row_number: ["行号"]
 
 rules:
   M001: {enabled: true, level: ERROR}
@@ -19,7 +22,7 @@ rules:
   M006: {enabled: false, level: WARNING}
   F001: {enabled: true, level: WARNING, exemptions: []}
   F002: {enabled: true, level: ERROR}
-  F003: {enabled: true, level: ERROR}
+  F003: {enabled: true, level: ERROR, department_optional_fields: ["颈总动脉内膜厚"]}
   F004: {enabled: true, level: ERROR}
   F005:
     enabled: true
@@ -88,6 +91,10 @@ rules:
   S020:
     enabled: true
     level: ERROR
+    # 「描述／科室小结」来源允许省略正常项，由定向规则检查明确异常。
+    department_require_all_organs: false
+    # 仅当上述开关为 true 时，正常模板缺项使用此等级。
+    department_normal_level: REVIEW
     # 仅在所见取得可评价结果时要求诊断结论；整器官显示不清或已经切除时豁免。
     # 男性追加前列腺；女性追加子宫、卵巢；性别未知时不启用性别特异器官。
     required_organs: ["肝", "胆囊", "脾", "胰", "肾", "膀胱", "前列腺", "子宫", "卵巢", "乳腺", "甲状腺"]

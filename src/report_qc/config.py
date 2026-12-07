@@ -23,7 +23,8 @@ THRESHOLD_FIELDS = {
     "field", "aliases", "enabled", "min", "max", "unit", "accepted_units", "level",
 }
 RULE_EXTRA_FIELDS = {
-    "F001": {"exemptions"},
+    "F001": {"exemptions", "department_exemptions"},
+    "F003": {"department_optional_fields"},
     "F005": {"abbreviations", "suspicious_words"},
     "F006": {"required_word", "exemptions"},
     "F008": {"keywords"},
@@ -31,7 +32,7 @@ RULE_EXTRA_FIELDS = {
     "S007": {"max_cm", "aliases", "diagnosis_terms"},
     "S008": {"diagnosis_terms"},
     "S012": {"organ_terms", "exemption_prefixes"},
-    "S020": {"required_organs"},
+    "S020": {"required_organs", "department_normal_level", "department_require_all_organs"},
 }
 
 
@@ -125,6 +126,8 @@ def _validate(data: dict[str, Any]) -> None:
         if unknown_fields:
             raise ValueError(f"规则 {rule_id} 包含未知字段：{', '.join(sorted(unknown_fields))}")
     _validate_string_list(data["rules"]["F001"].get("exemptions", []), "规则 F001 的 exemptions")
+    _validate_string_list(rules["F001"].get("department_exemptions", []), "规则 F001 的 department_exemptions")
+    _validate_string_list(rules["F003"].get("department_optional_fields", []), "规则 F003 的 department_optional_fields")
     _validate_string_list(data["rules"]["F005"].get("abbreviations", []), "规则 F005 的 abbreviations")
     _validate_string_list(data["rules"]["F005"].get("suspicious_words", []), "规则 F005 的 suspicious_words")
     f006 = data["rules"]["F006"]
@@ -155,7 +158,15 @@ def _validate(data: dict[str, Any]) -> None:
         data["rules"]["S012"].get("exemption_prefixes", []),
         "规则 S012 的 exemption_prefixes",
     )
-    required_organs = data["rules"]["S020"].get("required_organs")
+    s020 = rules["S020"]
+    if not isinstance(s020.get("department_require_all_organs", True), bool):
+        raise ValueError("规则 S020 的 department_require_all_organs 必须是布尔值")
+    if "department_normal_level" in s020:
+        try:
+            Level(s020["department_normal_level"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("规则 S020 的 department_normal_level 无效") from exc
+    required_organs = s020.get("required_organs")
     _validate_string_list(
         required_organs,
         "规则 S020 的 required_organs",

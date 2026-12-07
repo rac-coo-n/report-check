@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
 from report_qc.config import load_config
@@ -65,9 +66,25 @@ def test_f003_accepts_spaces_in_all_supported_measurement_forms():
         "结节大小约 0.5 cm",
         "结节范围2 ～ 3 cm",
         "结节大小4 × 5 cm",
+        "结节大小0.83cm×0.76cm×0.57cm",
     )
     for findings in valid_findings:
         assert "F003" not in ids(engine().check(make_report(findings=findings)))
+
+
+@pytest.mark.parametrize("findings", ["大小0.83m×0.76cm×0.57cm", "大小约1.6xc1.2m", "右侧叶厚2.4m，峡部厚0.3cm"])
+def test_f004_flags_malformed_department_size_notation(findings):
+    assert "F004" in ids(engine().check(make_report(findings=findings)))
+
+
+def test_f004_accepts_velocity_and_volume_units_with_m():
+    findings = "血流速度0.83m/s，压力差4mmHg，估测容积2.4mL，记录时长2m"
+    assert "F004" not in ids(engine().check(make_report(findings=findings)))
+
+
+def test_f001_flags_duplicate_seen_character():
+    findings = "肝内见见两个无回声，边界清晰"
+    assert "F001" in ids(engine().check(make_report(findings=findings)))
 
 
 def test_f004_does_not_suppress_f002_in_a_different_numeric_fragment():
@@ -81,6 +98,127 @@ def test_malformed_number_is_not_reused_by_threshold_or_s001():
     assert "F004" in ids(issues)
     assert "S001" not in ids(issues)
     assert not any(issue.rule_id.startswith("T") for issue in issues)
+
+
+def test_damaged_length_does_not_supply_measurement_to_threshold_rules():
+    issues = engine().check(make_report(findings="肝外胆管内径0.9m×1.1cm"))
+    assert "F004" in ids(issues)
+    assert "S001" not in ids(issues)
+    assert "T003" not in ids(issues)
+
+
+def test_numbered_grouped_normal_diagnosis_keeps_each_kidney_side_distinct():
+    report = make_report(diagnosis="(1)左肾:左肾结石\n(2)肝、胆、脾、左肾、左输尿管、右输尿管未见明显异常回声")
+    issue = next(issue for issue in engine().check(report) if issue.rule_id == "S016")
+    assert issue.side == "LEFT"
+
+    report.diagnosis = report.diagnosis.replace("、左肾、左输尿管", "、右肾、左输尿管")
+    assert "S016" not in ids(engine().check(report))
+
+
+@pytest.mark.parametrize(
+    ("diagnosis", "rule_id", "expected"),
+    [
+        ("颈部右侧 VI 区低回声光团：淋巴结", "L002", True),
+        ("颈部右侧Ⅵ区低回声光团：淋巴结", "L002", True),
+        ("颈部左侧Ⅵ区低回声光团：淋巴结", "L002", False),
+        ("颈部右侧 III 区低回声光团：淋巴结", "L002", False),
+        ("颈部双侧 VI 区低回声光团：淋巴结", "L002", False),
+        ("颈部右侧 VI 区未见低回声光团", "L002", False),
+        ("右侧腋窝类似乳腺组织区：考虑副乳", "S022", True),
+        ("双侧腋窝类似乳腺组织区：考虑副乳", "S022", False),
+        ("右侧腋窝考虑副乳；左侧腋窝考虑副乳", "S022", False),
+    ],
+)
+def test_department_laterality_checks_are_bound_to_the_same_structure(diagnosis, rule_id, expected):
+    findings = (
+        "颈部左侧VI区见大小约0.7×0.5cm的低回声光团。"
+        "双侧腋窝各见一类似乳腺组织区"
+    )
+    result_ids = ids(engine().check(make_report(findings=findings, diagnosis=diagnosis)))
+    assert (rule_id in result_ids) == expected
+
+
+@pytest.mark.parametrize(
+    ("findings", "diagnosis", "mismatch"),
+    [
+        ("甲状腺左侧叶中极见囊实性混合回声结节", "甲状腺双侧叶囊实性结节", True),
+        ("甲状腺左侧叶中极、右侧叶中极见囊实性混合回声结节", "甲状腺双侧叶囊实性结节", False),
+        ("甲状腺右侧叶见囊实性混合回声结节，内以无回声为主。甲状腺左侧叶见无回声区",
+         "甲状腺右侧叶囊实性结节；甲状腺左侧叶囊性结节", False),
+        ("左侧腺体可见一低回声，边界清晰", "右侧乳腺实性结节（BI-RADS 3类）", True),
+        ("右侧附件区探及一无回声区", "左侧附件区无回声区，考虑卵泡可能", True),
+    ],
+)
+def test_department_laterality_checks_match_the_same_lesion_type(findings, diagnosis, mismatch):
+    report = make_report(findings=findings, diagnosis=diagnosis, department_summary=True)
+    assert ("L002" in ids(engine().check(report))) == mismatch
+
+
+def test_department_bilateral_scope_mismatch_shows_both_findings():
+    report = make_report(
+        findings="甲状腺左侧叶见无回声区。甲状腺右侧叶见无回声区",
+        diagnosis="甲状腺左侧叶囊性结节",
+        department_summary=True,
+    )
+    issue = next(issue for issue in engine().check(report) if issue.rule_id == "L002")
+    assert "甲状腺左侧叶见无回声区" in issue.finding_evidence
+    assert "甲状腺右侧叶见无回声区" in issue.finding_evidence
+
+
+@pytest.mark.parametrize(
+    ("findings", "diagnosis", "present"),
+    [
+        ("宫壁光点分布不均，右后壁见一低回声光团", "宫颈囊肿", True),
+        ("子宫右后壁见一低回声光团", "子宫肌瘤可能，建议复查", False),
+        ("肝内见数个无回声区", "轻度脂肪肝", True),
+        ("肝内未见无回声区", "轻度脂肪肝", False),
+        ("室间隔稍增厚，左房增大", "左房增大", True),
+    ],
+)
+def test_department_checks_an_explicit_abnormal_finding_omitted_from_summary(findings, diagnosis, present):
+    report = make_report(findings=findings, diagnosis=diagnosis, department_summary=True)
+    result_ids = ids(engine().check(report))
+    assert ("S022" in result_ids) == present
+    assert "S020" not in result_ids
+
+
+def test_department_grouped_normal_conclusion_is_checked_in_its_scope():
+    report = make_report(
+        findings="胆囊不大，囊内见一个回声光斑附着",
+        diagnosis="肝胆脾声像图未见明显异常回声",
+        department_summary=True,
+    )
+    issue = next(issue for issue in engine().check(report) if issue.rule_id == "L003")
+    assert issue.organ == "胆囊"
+    report.diagnosis = "肝胆脾未见异常回声团"
+    assert "L003" not in ids(engine().check(report))
+
+
+@pytest.mark.parametrize("size", ["×cm", "x0.29cm"])
+def test_department_flags_incomplete_composite_without_duplicate_unit_warning(size):
+    report = make_report(findings=f"结节大小约{size}", department_summary=True)
+    assert [rule for rule in ids(engine().check(report)) if rule in {"F003", "F004"}] == ["F004"]
+
+
+def test_department_format_exemptions_are_limited_to_sample_conventions():
+    report = make_report(
+        findings="颈总动脉内膜厚约cm，结节大小约大小约0.8cm。峡部厚cm",
+        diagnosis="双侧腋窝类似乳腺组织区：考虑副乳",
+        department_summary=True,
+    )
+    issues = engine().check(report)
+    assert [(issue.rule_id, issue.message) for issue in issues if issue.rule_id == "F001"] == [
+        ("F001", "发现连续重复词语：大小约大小约"),
+    ]
+    assert "S012" not in ids(issues)
+    assert [issue.finding_evidence for issue in issues if issue.rule_id == "F003"] == ["峡部厚cm"]
+
+    report.department_summary = False
+    issues = engine().check(report)
+    assert "F001" in ids(issues)
+    assert "S012" in ids(issues)
+    assert ids(issues).count("F003") == 2
 
 
 def test_bile_duct_boundary_and_unit_conversion():

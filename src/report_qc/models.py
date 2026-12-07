@@ -36,6 +36,10 @@ class Report:
     writer_name: str = ""
     doctor_name: str = ""
     supervisor_name: str = ""
+    task_id: str = ""
+    exam_item: str = ""
+    department_summary: bool = False
+    source_row_number: str = ""
 
 
 @dataclass(slots=True)
